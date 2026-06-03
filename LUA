@@ -1,0 +1,742 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local CoreGui = game:GetService("CoreGui")
+
+local player = Players.LocalPlayer
+local character = player.Character or player.CharacterAdded:Wait()
+local root = character:WaitForChild("HumanoidRootPart")
+
+local currentMode = "None"
+local angle = 0
+local globalSpeed = 1
+local accentColor = Color3.fromRGB(55, 65, 81) -- Default Slate Accent
+local isDarkMode = true
+local currentTabWindow = 1
+
+-- Shared Motion Buffers
+local currentCurve, targetCurve, curveSpeed = 0, 0, 0.1
+local positionHistory = {}
+
+-- Pre-calculated Spatial Vectors
+local smileyOffsets = {
+    Vector3.new(-1.8, 1.5, -4.5), Vector3.new(1.8, 1.5, -4.5),   
+    Vector3.new(-2.2, -0.2, -4.5), Vector3.new(-1.2, -0.8, -4.5), 
+    Vector3.new(0, -1.2, -4.5), Vector3.new(1.2, -0.8, -4.5), Vector3.new(2.2, -0.2, -4.5)
+}
+local cubeOffsets = {
+    Vector3.new(-2,2,-2), Vector3.new(2,2,-2), Vector3.new(2,-2,-2), Vector3.new(-2,-2,-2),
+    Vector3.new(-2,2,2), Vector3.new(2,2,2), Vector3.new(2,-2,2), Vector3.new(-2,-2,2)
+}
+local hypercubeOffsets = {
+    Vector3.new(-3,3,-3), Vector3.new(3,3,-3), Vector3.new(3,-3,-3), Vector3.new(-3,-3,-3),
+    Vector3.new(-3,3,3), Vector3.new(3,3,3), Vector3.new(3,-3,3), Vector3.new(-3,-3,2),
+    Vector3.new(-1,1,-1), Vector3.new(1,1,-1), Vector3.new(1,-1,-1), Vector3.new(-1,-1,-1),
+    Vector3.new(-1,1,1), Vector3.new(1,1,1), Vector3.new(1,-1,1), Vector3.new(-1,-1,1)
+}
+
+----------------------------------------------------------------
+-- 1. REPLICATION NET-BYPASS ENGINE
+----------------------------------------------------------------
+local function safeSeverHats()
+    for _, acc in pairs(character:GetChildren()) do
+        if acc:IsA("Accessory") and acc:FindFirstChild("Handle") then
+            local handle = acc.Handle
+            handle.CanCollide = false
+            handle.Massless = true
+            handle:BreakJoints()
+            for _, c in pairs(handle:GetChildren()) do
+                if c:IsA("Attachment") or c:IsA("Weld") or c:IsA("ManualWeld") then c:Destroy() end
+            end
+        end
+    end
+end
+safeSeverHats()
+character.ChildAdded:Connect(function() task.wait(0.1) safeSeverHats() end)
+
+local netLoop = coroutine.create(function()
+    while true do
+        RunService.Heartbeat:Wait()
+        settings().Physics.AllowSleep = false
+        pcall(function()
+            for _, v in pairs(character:GetChildren()) do
+                if v:IsA("Accessory") and v:FindFirstChild("Handle") then
+                    v.Handle.Velocity = Vector3.new(0, -35.25, 0)
+                    v.Handle.AssemblyLinearVelocity = Vector3.new(0, -35.25, 0)
+                end
+            end
+        end)
+    end
+end)
+coroutine.resume(netLoop)
+
+----------------------------------------------------------------
+-- 2. MASTER MOTION PHYSICS RUNTIME
+----------------------------------------------------------------
+RunService.RenderStepped:Connect(function()
+    if not character or not root or not character:FindFirstChild("Humanoid") then return end
+    if character.Humanoid.Health <= 0 then return end
+    
+    angle = angle + (0.05 * globalSpeed)
+    
+    table.insert(positionHistory, 1, root.CFrame)
+    if #positionHistory > 200 then table.remove(positionHistory, #positionHistory) end
+    
+    if currentMode == "Bender" then
+        if UserInputService:IsKeyDown(Enum.KeyCode.Q) then targetCurve = -3.5
+        elseif UserInputService:IsKeyDown(Enum.KeyCode.E) then targetCurve = 3.5
+        else targetCurve = 0 end
+    else targetCurve = 0 end
+    currentCurve = currentCurve + (targetCurve - currentCurve) * curveSpeed
+    
+    local hats = {}
+    for _, v in pairs(character:GetChildren()) do
+        if v:IsA("Accessory") and v:FindFirstChild("Handle") then table.insert(hats, v.Handle) end
+    end
+    if #hats == 0 then return end
+
+    --------------------------------------------------------
+    -- CORE MATHEMATICAL PARSER MATRIX
+    --------------------------------------------------------
+    if currentMode == "Spin" then
+        for i, h in ipairs(hats) do
+            local offset = angle + (i * (math.pi * 2 / #hats))
+            h.CFrame = CFrame.new(root.Position + Vector3.new(math.cos(offset) * 5, -0.5, math.sin(offset) * 5)) * CFrame.Angles(0, angle, 0)
+        end
+    elseif currentMode == "Helix" then
+        for i, h in ipairs(hats) do
+            local offset = angle + (i * (math.pi * 2 / #hats))
+            h.CFrame = CFrame.new(root.Position + Vector3.new(math.cos(offset) * 4, math.sin(angle * 2 + i) * 2, math.sin(offset) * 4)) * CFrame.Angles(0, offset, 0)
+        end
+    elseif currentMode == "Wave" then
+        for i, h in ipairs(hats) do h.CFrame = root.CFrame * CFrame.new(0, math.sin(angle * 3 + i) * 1.5, -2 - (i * 1.2)) end
+    elseif currentMode == "Shield" then
+        for i, h in ipairs(hats) do
+            local offset = angle + (i * (math.pi * 2 / #hats))
+            h.CFrame = root.CFrame * CFrame.Angles(0, 0, math.rad(45)) * CFrame.new(math.cos(offset) * 4, math.sin(offset) * 4, 0)
+        end
+    elseif currentMode == "Infinity" then
+        for i, h in ipairs(hats) do local t = angle + (i * 0.5) h.CFrame = root.CFrame * CFrame.new(math.sin(t) * 4, math.sin(t * 2) * 2, -3) end
+    elseif currentMode == "Saturn" then
+        for i, h in ipairs(hats) do
+            local offset = angle + (i * (math.pi * 2 / #hats))
+            h.CFrame = root.CFrame * CFrame.new(math.cos(offset) * 6, -0.8, math.sin(offset) * 6) * CFrame.Angles(0, -angle, 0)
+        end
+    elseif currentMode == "Swarm" then
+        for i, h in ipairs(hats) do h.CFrame = root.CFrame * CFrame.new(math.sin(angle + i * 10) * 2, math.cos(angle * 1.5 + i * 5) * 2, -3 + math.sin(angle * 0.7 + i) * 2) end
+    elseif currentMode == "Pulse" then
+        local r = 2 + math.abs(math.sin(angle * 2)) * 4
+        for i, h in ipairs(hats) do local offset = angle + (i * (math.pi * 2 / #hats)) h.CFrame = root.CFrame * CFrame.new(math.cos(offset) * r, 0, math.sin(offset) * r) end
+    elseif currentMode == "Pendulum" then
+        for i, h in ipairs(hats) do h.CFrame = root.CFrame * CFrame.new(math.sin(angle * 2) * 3, 4 - (i * 0.3), -1) end
+    elseif currentMode == "Spiral" then
+        for i, h in ipairs(hats) do h.CFrame = root.CFrame * CFrame.new(math.cos(angle + i * 0.8) * 3, ((angle * 2 + i * 1.5) % 8) - 4, math.sin(angle + i * 0.8) * 3) end
+    elseif currentMode == "DNA" then
+        for i, h in ipairs(hats) do
+            local side = (i % 2 == 0) and 1 or -1
+            h.CFrame = root.CFrame * CFrame.new(math.sin(angle + i) * 2 * side, (i * 0.4) - 2, math.cos(angle + i) * 2)
+        end
+    elseif currentMode == "SineMatrix" then
+        for i, h in ipairs(hats) do h.CFrame = root.CFrame * CFrame.new((i%4)*1.5 - 2.25, math.sin(angle + i) * 2, -4) end
+    elseif currentMode == "Fig8" then
+        for i, h in ipairs(hats) do local t = angle + (i * 0.4) h.CFrame = root.CFrame * CFrame.new(math.sin(t) * 4, 0, math.sin(t) * math.cos(t) * 4) end
+    elseif currentMode == "BlackHole" then
+        local r = 6 - ((angle * 2) % 5.5)
+        for i, h in ipairs(hats) do local o = angle + (i * (math.pi*2/#hats)) h.CFrame = root.CFrame * CFrame.new(math.cos(o)*r, -0.5, math.sin(o)*r) end
+    elseif currentMode == "Tornado" then
+        for i, h in ipairs(hats) do
+            local r = i * 0.3 local o = angle * 2 + i
+            h.CFrame = root.CFrame * CFrame.new(math.cos(o)*r, (i*0.4) - 2, math.sin(o)*r)
+        end
+    elseif currentMode == "Atom" then
+        for i, h in ipairs(hats) do
+            local o = angle + (i * (math.pi*2/#hats))
+            if i % 2 == 0 then h.CFrame = root.CFrame * CFrame.Angles(angle, 0, 0) * CFrame.new(0, math.sin(o)*3, math.cos(o)*3)
+            else h.CFrame = root.CFrame * CFrame.Angles(0, 0, angle) * CFrame.new(math.cos(o)*3, math.sin(o)*3, 0) end
+        end
+    elseif currentMode == "ZigZag" then
+        for i, h in ipairs(hats) do h.CFrame = root.CFrame * CFrame.new(math.sin(angle + i) * 2, 0, -i * 1.2) end
+    elseif currentMode == "Constellation" then
+        for i, h in ipairs(hats) do h.CFrame = root.CFrame * CFrame.new(math.sin(i*7)*3, math.cos(i*3)*3, math.sin(i*5)*3) end
+    elseif currentMode == "StarLoop" then
+        for i, h in ipairs(hats) do local o = angle + (i*0.6) h.CFrame = root.CFrame * CFrame.new(math.sin(o)*3.5, math.cos(o*2)*1.5, -3) end
+    elseif currentMode == "GlitchBounce" then
+        for i, h in ipairs(hats) do h.CFrame = root.CFrame * CFrame.new((i%3)-1, math.random(-10,10)*0.1, -3) end
+    
+    -- TAB 2: GEOMETRY LAYOUTS
+    elseif currentMode == "Smiley" then
+        for i, h in ipairs(hats) do h.CFrame = root.CFrame * CFrame.new(smileyOffsets[((i-1)%#smileyOffsets)+1]) end
+    elseif currentMode == "Cube" then
+        for i, h in ipairs(hats) do h.CFrame = root.CFrame * CFrame.new(cubeOffsets[((i-1)%#cubeOffsets)+1]) end
+    elseif currentMode == "Hypercube" then
+        for i, h in ipairs(hats) do h.CFrame = root.CFrame * CFrame.new(hypercubeOffsets[((i-1)%#hypercubeOffsets)+1]) end
+    elseif currentMode == "HollowCube" then
+        for i, h in ipairs(hats) do local o = cubeOffsets[((i-1)%#cubeOffsets)+1] * (1.5 + math.sin(angle)*0.4) h.CFrame = root.CFrame * CFrame.new(o) end
+    elseif currentMode == "CrossCube" then
+        for i, h in ipairs(hats) do
+            local axis = i % 3
+            if axis == 0 then h.CFrame = root.CFrame * CFrame.new((i%3-1)*2, 0, 0)
+            elseif axis == 1 then h.CFrame = root.CFrame * CFrame.new(0, (i%3-1)*2, 0)
+            else h.CFrame = root.CFrame * CFrame.new(0, 0, (i%3-1)*2) end
+        end
+    elseif currentMode == "CrystalMatrix" then
+        for i, h in ipairs(hats) do h.CFrame = root.CFrame * CFrame.new(((i%3)-1)*2.5, (math.floor(i/3)%3-1)*2.5, -4) end
+    elseif currentMode == "GridBlock" then
+        for i, h in ipairs(hats) do h.CFrame = root.CFrame * CFrame.new(((i%2)-0.5)*3, ((math.floor(i/2)%2)-0.5)*3, ((math.floor(i/4)%2)-0.5)*3) end
+    elseif currentMode == "CubeNet" then
+        for i, h in ipairs(hats) do h.CFrame = root.CFrame * CFrame.new(((i-1)%6 - 2.5)*1.5, 0, -4) end
+    elseif currentMode == "Wings" then
+        for i, h in ipairs(hats) do local side = (i%2==0) and 1 or -1 h.CFrame = root.CFrame * CFrame.new(2*side, 1+(math.floor(i/2)*0.5), 1) * CFrame.Angles(0, math.rad(45*side), 0) end
+    elseif currentMode == "Halo" then
+        for i, h in ipairs(hats) do local o = angle + (i*(math.pi*2/#hats)) h.CFrame = root.CFrame * CFrame.new(math.cos(o)*2.5, 3.5, math.sin(o)*2.5) end
+    elseif currentMode == "Bulwark" then
+        for i, h in ipairs(hats) do h.CFrame = root.CFrame * CFrame.new(((i%3)-1)*1.5, (math.floor(i/3)-1)*1.5, -4) end
+    elseif currentMode == "Crown" then
+        for i, h in ipairs(hats) do local o = i*(math.pi*2/#hats) h.CFrame = root.CFrame * UDim2.new(math.cos(o)*1.2, 2.2+math.sin(angle+i)*0.2, math.sin(o)*1.2) end
+    elseif currentMode == "Spike" then
+        for i, h in ipairs(hats) do local o = i*(math.pi*2/#hats) h.CFrame = root.CFrame * CFrame.new(math.cos(o)*4, 0, math.sin(o)*4) * CFrame.Angles(0, -o, math.rad(90)) end
+    elseif currentMode == "Steps" then
+        for i, h in ipairs(hats) do h.CFrame = root.CFrame * CFrame.new(0, -i*0.8, -i*1.2) end
+    elseif currentMode == "Greatsword" then
+        for i, h in ipairs(hats) do h.CFrame = root.CFrame * CFrame.new(0, -0.5, -1.5-(i*1.1)) * CFrame.Angles(math.rad(90), 0, angle) end
+    elseif currentMode == "Cross" then
+        for i, h in ipairs(hats) do h.CFrame = root.CFrame * CFrame.new((i>4) and ((i-6)*1.2) or 0, (i<=4) and (3-(i*1.2)) or 0.6, 2) end
+    elseif currentMode == "Pyramid" then
+        for i, h in ipairs(hats) do h.CFrame = root.CFrame * CFrame.new(((i%3)-1)*(1.5-i*0.1), (math.floor(i/3)*1.2) - 1, -3) end
+    elseif currentMode == "SphereDome" then
+        for i, h in ipairs(hats) do local o = i*1.2 h.CFrame = root.CFrame * CFrame.new(math.cos(o)*3, math.sin(i)*2, math.sin(o)*3) end
+    elseif currentMode == "DoubleRing" then
+        for i, h in ipairs(hats) do local o = angle + (i*1.5) local r = (i%2==0) and 3 or 5 h.CFrame = root.CFrame * CFrame.new(math.cos(o)*r, (i%2==0) and 1 or -1, math.sin(o)*r) end
+    elseif currentMode == "HexPlate" then
+        for i, h in ipairs(hats) do local o = i*(math.pi/3) h.CFrame = root.CFrame * CFrame.new(math.cos(o)*3, -1, math.sin(o)*3) end
+
+    -- TAB 3: DYNAMICS & OVERRIDES
+    elseif currentMode == "Bender" then
+        for i, h in ipairs(hats) do h.CFrame = root.CFrame * CFrame.new((i*0.4)*currentCurve, -1.1, -1.0-(i*1.3)) * CFrame.Angles(math.rad(90), angle+math.rad(currentCurve*i*3.5), 0) end
+    elseif currentMode == "Mouse" then
+        local p = UserInputService:GetMouseLocation() local ray = workspace.CurrentCamera:ViewportPointToRay(p.X, p.Y) local target = ray.Origin + ray.Direction * 15
+        for i, h in ipairs(hats) do local o = angle + (i*(math.pi*2/#hats)) h.CFrame = CFrame.new(target + Vector3.new(math.cos(o)*2, 0, math.sin(o)*2)) end
+    elseif currentMode == "Trail" then
+        for i, h in ipairs(hats) do h.CFrame = (positionHistory[math.min(i*5, #positionHistory)] or root.CFrame) * CFrame.new(0, 0, 1) end
+    elseif currentMode == "Whip" then
+        for i, h in ipairs(hats) do h.CFrame = (positionHistory[math.min(i*8, #positionHistory)] or root.CFrame) * CFrame.new(math.sin(angle+i)*0.5, 0, 0) end
+    elseif currentMode == "Launcher" then
+        local f = root.CFrame.LookVector * (5 + math.sin(angle*5)*10)
+        for i, h in ipairs(hats) do h.CFrame = root.CFrame * CFrame.new(0, 0, -5) + (f * (i/#hats)) end
+    elseif currentMode == "Camera" then
+        local cam = workspace.CurrentCamera.CFrame
+        for i, h in ipairs(hats) do local o = angle + (i*(math.pi*2/#hats)) h.CFrame = CFrame.new(root.Position + cam.LookVector*5) * CFrame.new(math.cos(o)*2, math.sin(o)*2, 0) end
+    elseif currentMode == "Blastout" then
+        local b = (UserInputService:IsKeyDown(Enum.KeyCode.Space)) and 8 or 1.5
+        for i, h in ipairs(hats) do local o = angle + (i*(math.pi*2/#hats)) h.CFrame = root.CFrame * CFrame.new(math.cos(o)*b, -0.5, math.sin(o)*b) end
+    elseif currentMode == "Fling" then
+        for i, h in ipairs(hats) do local o = angle*8 + (i*(math.pi*2/#hats)) h.CFrame = CFrame.new(root.Position + Vector3.new(math.cos(o)*3, -3.2, math.sin(o)*3)) * CFrame.Angles(0, angle*10, 0) end
+    elseif currentMode == "Target" then
+        local target, dist = root, 9999
+        for _, p in pairs(Players:GetPlayers()) do if p ~= player and p.Character and p.Character:FindFirstChild("HumanoidRootPart") then local d = (p.Character.HumanoidRootPart.Position - root.Position).Magnitude if d < dist then dist = d; target = p.Character.HumanoidRootPart end end end
+        for i, h in ipairs(hats) do local o = angle + (i*(math.pi*2/#hats)) h.CFrame = CFrame.new(target.Position + Vector3.new(math.cos(o)*4, 1, math.sin(o)*4)) end
+    elseif currentMode == "Panic" then
+        for i, h in ipairs(hats) do h.CFrame = root.CFrame * CFrame.new(math.sin(angle*5+i)*0.5, math.cos(angle*5+i)*0.5, 0) end
+    elseif currentMode == "TeleportSnap" then
+        for i, h in ipairs(hats) do h.CFrame = root.CFrame * CFrame.new(0,0,0) end
+    elseif currentMode == "SpeedSync" then
+        local s = character.Humanoid.WalkSpeed * 0.2
+        for i, h in ipairs(hats) do local o = angle*s + i h.CFrame = root.CFrame * CFrame.new(math.cos(o)*3, 0, math.sin(o)*3) end
+    elseif currentMode == "HealthBar" then
+        local hp = character.Humanoid.Health / character.Humanoid.MaxHealth
+        for i, h in ipairs(hats) do h.CFrame = root.CFrame * CFrame.new((i/#hats - 0.5)*hp*5, 4, 0) end
+    elseif currentMode == "GravityDrop" then
+        for i, h in ipairs(hats) do h.CFrame = root.CFrame * CFrame.new(0, -3.2, -i*0.5) end
+    elseif currentMode == "Stomp" then
+        for i, h in ipairs(hats) do local o = i*1.5 h.CFrame = root.CFrame * CFrame.new(math.cos(o)*3, -3.2 + math.sin(angle*4)*0.5, math.sin(o)*3) end
+    
+    -- TAB 6: SPECIAL CUBE MESH ENGINE MODULES
+    elseif currentMode == "Cube_Rotate" then
+        for i, h in ipairs(hats) do h.CFrame = root.CFrame * CFrame.new(cubeOffsets[((i-1)%8)+1] * 1.5) * CFrame.Angles(angle, angle*1.5, 0) end
+    elseif currentMode == "Cube_Expand" then
+        local s = 1.5 + math.sin(angle * 2.5) * 0.8
+        for i, h in ipairs(hats) do h.CFrame = root.CFrame * CFrame.new(cubeOffsets[((i-1)%8)+1] * s) end
+    elseif currentMode == "Cube_Shear" then
+        for i, h in ipairs(hats) do
+            local base = cubeOffsets[((i-1)%8)+1]
+            h.CFrame = root.CFrame * CFrame.new(base.X + math.sin(angle+base.Y), base.Y, base.Z + math.cos(angle+base.Y))
+        end
+    elseif currentMode == "Cube_Wave" then
+        for i, h in ipairs(hats) do
+            local pos = cubeOffsets[((i-1)%8)+1] * 1.5
+            h.CFrame = root.CFrame * CFrame.new(pos.X, pos.Y + math.sin(angle*3 + pos.X), pos.Z)
+        end
+    elseif currentMode == "Cube_Orbit" then
+        for i, h in ipairs(hats) do
+            local o = angle + (i * (math.pi * 2 / #hats))
+            h.CFrame = root.CFrame * CFrame.new(math.cos(o)*4, math.sin(o)*2, math.cos(o)*math.sin(o)*2) * CFrame.Angles(angle,0,angle)
+        end
+    elseif currentMode == "Cube_Folding" then
+        local stage = math.abs(math.sin(angle))
+        for i, h in ipairs(hats) do
+            local flat = Vector3.new(((i-1)%4-1.5)*1.5, 0, -4) local deep = cubeOffsets[((i-1)%8)+1] * 1.5
+            h.CFrame = root.CFrame * CFrame.new(flat:Lerp(deep, stage))
+        end
+    elseif currentMode == "Cube_Jitter" then
+        for i, h in ipairs(hats) do
+            local rx, ry, rz = math.random(-5,5)*0.1, math.random(-5,5)*0.1, math.random(-5,5)*0.1
+            h.CFrame = root.CFrame * CFrame.new(cubeOffsets[((i-1)%8)+1] * 1.5 + Vector3.new(rx,ry,rz))
+        end
+    elseif currentMode == "Cube_Vortex" then
+        for i, h in ipairs(hats) do
+            local r = 1.5 + (i * 0.2) local o = angle * 3 + i
+            h.CFrame = root.CFrame * CFrame.new(math.cos(o)*r, (i%3-1)*1.5, math.sin(o)*r) * CFrame.Angles(0, o, 0)
+        end
+    elseif currentMode == "Cube_Bounce" then
+        local sy = 1 + math.sin(angle*4)*0.4 local sxz = 1 - math.sin(angle*4)*0.2
+        for i, h in ipairs(hats) do local b = cubeOffsets[((i-1)%8)+1] h.CFrame = root.CFrame * CFrame.new(b.X*sxz*1.5, b.Y*sy*1.5, b.Z*sxz*1.5) end
+    elseif currentMode == "Cube_Cascade" then
+        for i, h in ipairs(hats) do local offset = cubeOffsets[((i-1)%8)+1] h.CFrame = root.CFrame * CFrame.new(offset.X*1.5, ((angle*5 + i*2) % 8) - 4, offset.Z*1.5) end
+    elseif currentMode == "Cube_Atom" then
+        for i, h in ipairs(hats) do local o = angle + (i*0.5) h.CFrame = root.CFrame * CFrame.Angles(0, math.floor(i/4)*math.rad(90), 0) * CFrame.new(math.cos(o)*3, math.sin(o)*3, 0) end
+    elseif currentMode == "Cube_Helix" then
+        for i, h in ipairs(hats) do local t = (i / #hats) * 6 - 3 h.CFrame = root.CFrame * CFrame.new(math.cos(angle+i)*1.5, t, math.sin(angle+i)*1.5) * CFrame.Angles(0, angle+i, 0) end
+    elseif currentMode == "Cube_Fractal" then
+        for i, h in ipairs(hats) do 
+            local scale = (i % 2 == 0) and 1 or 2
+            h.CFrame = root.CFrame * CFrame.new(cubeOffsets[((i-1)%8)+1] * scale * (1 + math.sin(angle)*0.2)) 
+        end
+    elseif currentMode == "Cube_Portal" then
+        for i, h in ipairs(hats) do local side = (i%2==0) and 1 or -1 h.CFrame = root.CFrame * CFrame.new(3*side, math.sin(angle+i)*2, math.cos(angle+i)*2) * CFrame.Angles(angle, 0, 0) end
+    elseif currentMode == "Cube_Snake" then
+        for i, h in ipairs(hats) do local targetIndex = math.min(i * 6, #positionHistory) h.CFrame = (positionHistory[targetIndex] or root.CFrame) * CFrame.new(cubeOffsets[((i-1)%8)+1]*0.8) end
+    elseif currentMode == "Cube_Shield" then
+        for i, h in ipairs(hats) do h.CFrame = root.CFrame * CFrame.new(((i%4)-1.5)*1.2, (math.floor(i/4)-1)*1.2, -4) * CFrame.Angles(0, angle, 0) end
+    elseif currentMode == "Cube_Matrix99" then
+        for i, h in ipairs(hats) do h.CFrame = root.CFrame * CFrame.new(((i*3)%5)-2, ((i*7)%5)-2, -3 - ((i*2)%4)) end
+    elseif currentMode == "Cube_Chroma" then
+        for i, h in ipairs(hats) do h.CFrame = root.CFrame * CFrame.new(cubeOffsets[((i-1)%8)+1]*1.5) * CFrame.Angles(0, angle + (i*0.2), 0) end
+    elseif currentMode == "Cube_Displace" then
+        for i, h in ipairs(hats) do local d = cubeOffsets[((i-1)%8)+1] * (1.5 + math.sin(angle + i)*0.6) h.CFrame = root.CFrame * CFrame.new(d.X, d.Y, d.Z) end
+    elseif currentMode == "Cube_CenterLock" then
+        for i, h in ipairs(hats) do h.CFrame = root.CFrame * CFrame.new(0, 0, -3) * CFrame.Angles(angle*2, angle, angle*1.5) end
+    else
+        for i, h in ipairs(hats) do h.CFrame = root.CFrame * CFrame.new(0, 4, 0) end
+    end
+end)
+
+----------------------------------------------------------------
+-- 3. INTERFACE ENGINE MODULATION 
+----------------------------------------------------------------
+local sgui = Instance.new("ScreenGui")
+pcall(function() sgui.Parent = CoreGui end)
+if not sgui.Parent then sgui.Parent = player:WaitForChild("PlayerGui") end
+sgui.Name = "VortexUltimateHub"
+sgui.ResetOnSpawn = false
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Size = UDim2.new(0, 380, 0, 230)
+mainFrame.Position = UDim2.new(0.4, 0, 0.4, 0)
+mainFrame.BackgroundColor3 = Color3.fromRGB(10, 10, 12)
+mainFrame.BorderSizePixel = 0
+mainFrame.ClipsDescendants = true
+mainFrame.Active, mainFrame.Draggable = true, true
+mainFrame.Visible = false 
+mainFrame.Parent = sgui
+
+local mainCorner = Instance.new("UICorner") mainCorner.CornerRadius = UDim.new(0, 6) mainCorner.Parent = mainFrame
+
+local topBar = Instance.new("Frame")
+topBar.Size = UDim2.new(1, 0, 0, 26)
+topBar.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
+topBar.BorderSizePixel = 0
+topBar.Parent = mainFrame
+
+local topCorner = Instance.new("UICorner") topCorner.CornerRadius = UDim.new(0, 6) topCorner.Parent = topBar
+local topFix = Instance.new("Frame") topFix.Size = UDim2.new(1, 0, 0, 6) topFix.Position = UDim2.new(0, 0, 1, -6) topFix.BackgroundColor3 = Color3.fromRGB(16, 16, 20) topFix.BorderSizePixel = 0 topFix.Parent = topBar
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size = UDim2.new(0, 150, 1, 0)
+titleLabel.Position = UDim2.new(0, 12, 0, 0)
+titleLabel.BackgroundTransparency = 1
+titleLabel.Text = "VORTEX ENGINE // BUILD v1.6"
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.TextSize = 10
+titleLabel.TextColor3 = Color3.fromRGB(180, 185, 200)
+titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+titleLabel.Parent = topBar
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.new(0, 22, 0, 18)
+closeBtn.Position = UDim2.new(1, -28, 0, 4)
+closeBtn.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
+closeBtn.Text = "✕"
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 9
+closeBtn.TextColor3 = Color3.fromRGB(180, 60, 60)
+closeBtn.BorderSizePixel = 0
+closeBtn.Parent = topBar
+local cC = Instance.new("UICorner") cC.CornerRadius = UDim.new(0, 4) cC.Parent = closeBtn
+
+local minBtn = Instance.new("TextButton")
+minBtn.Size = UDim2.new(0, 22, 0, 18)
+minBtn.Position = UDim2.new(1, -54, 0, 4)
+minBtn.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
+minBtn.Text = "–"
+minBtn.Font = Enum.Font.GothamBold
+minBtn.TextSize = 9
+minBtn.TextColor3 = Color3.fromRGB(160, 160, 170)
+minBtn.BorderSizePixel = 0
+minBtn.Parent = topBar
+local mC = Instance.new("UICorner") mC.CornerRadius = UDim.new(0, 4) mC.Parent = minBtn
+
+local bodyFrame = Instance.new("Frame")
+bodyFrame.Size = UDim2.new(1, 0, 1, -26)
+bodyFrame.Position = UDim2.new(0, 0, 0, 26)
+bodyFrame.BackgroundTransparency = 1
+bodyFrame.Parent = mainFrame
+
+local sidebar = Instance.new("Frame")
+sidebar.Size = UDim2.new(0, 110, 1, 0)
+sidebar.BackgroundColor3 = Color3.fromRGB(14, 14, 18)
+sidebar.BorderSizePixel = 0
+sidebar.Parent = bodyFrame
+
+local contentContainer = Instance.new("Frame")
+contentContainer.Size = UDim2.new(1, -110, 1, 0)
+contentContainer.Position = UDim2.new(0, 110, 0, 0)
+contentContainer.BackgroundTransparency = 1
+contentContainer.Parent = bodyFrame
+
+local sideCorner = Instance.new("UICorner") sideCorner.CornerRadius = UDim.new(0, 6) sideCorner.Parent = sidebar
+local sideFix = Instance.new("Frame") sideFix.Size = UDim2.new(0, 10, 1, 0) sideFix.Position = UDim2.new(1, -10, 0, 0) sideFix.BackgroundColor3 = Color3.fromRGB(14, 14, 18) sideFix.BorderSizePixel = 0 sideFix.Parent = sidebar
+
+local windowMinimized = false
+minBtn.MouseButton1Click:Connect(function()
+    windowMinimized = not windowMinimized
+    local targetSize = windowMinimized and UDim2.new(0, 380, 0, 26) or UDim2.new(0, 380, 0, 230)
+    minBtn.Text = windowMinimized and "+" or "–"
+    bodyFrame.Visible = not windowMinimized
+    TweenService:Create(mainFrame, TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {Size = targetSize}):Play()
+end)
+
+closeBtn.MouseButton1Click:Connect(function() sgui:Destroy() end)
+
+local tabNames = {"Animations", "Formations", "Dynamics", "Utilities", "Settings", "Cubes Mesh", "Options", "About Hub"}
+local masterLibrary = {
+    [1] = {
+        {name = "✨ SPIN ORBIT ENGINE", mode = "Spin"}, {name = "🧬 DOUBLE HELIX", mode = "Helix"},
+        {name = "🌊 VERTICAL WAVE", mode = "Wave"}, {name = "🛡️ DIAGONAL SHIELD", mode = "Shield"},
+        {name = "♾️ INFINITY LOOP", mode = "Infinity"}, {name = "🪐 SATURN RINGS", mode = "Saturn"},
+        {name = "🐝 CHAOS SWARM", mode = "Swarm"}, {name = "💓 HEARTBEAT PULSE", mode = "Pulse"},
+        {name = "⏳ PENDULUM SWING", mode = "Pendulum"}, {name = "🌀 SKY SPIRAL", mode = "Spiral"},
+        {name = "🧬 DNA STRAND RUN", mode = "DNA"}, {name = "📊 SINE GRID MATRIX", mode = "SineMatrix"},
+        {name = "♾️ FIGURE 8 ORBIT", mode = "Fig8"}, {name = "🕳️ BLACK HOLE VOID", mode = "BlackHole"},
+        {name = "🌪️ VORTEX TORNADO", mode = "Tornado"}, {name = "⚛️ ATOMIC ORBITAL", mode = "Atom"},
+        {name = "📉 ZIGZAG TRACK", mode = "ZigZag"}, {name = "🌌 CONSTELLATION", mode = "Constellation"},
+        {name = "⭐ FIVE-STAR LOOP", mode = "StarLoop"}, {name = "❌ GLITCH BOUNCE", mode = "GlitchBounce"}
+    },
+    [2] = {
+        {name = "🙂 SMILEY MATRIX", mode = "Smiley"}, {name = "📦 CUBE CAGE SETUP", mode = "Cube"},
+        {name = "🧊 TESSERACT HYPERCUBE", mode = "Hypercube"}, {name = "📦 HOLLOW EXPAND CUBE", mode = "HollowCube"},
+        {name = "➕ CROSS-AXIS CUBE", mode = "CrossCube"}, {name = "💎 CRYSTAL MATRIX", mode = "CrystalMatrix"},
+        {name = "🏢 3D GRID BLOCK", mode = "GridBlock"}, {name = "🗺️ UNFOLDED CUBE NET", mode = "CubeNet"},
+        {name = "🪶 ANGEL WINGS BUILD", mode = "Wings"}, {name = "😇 CELESTIAL HALO", mode = "Halo"},
+        {name = "🧱 FRONT BULWARK WALL", mode = "Bulwark"}, {name = "👑 MONARCH CROWN", mode = "Crown"},
+        {name = "💥 SPIKE OUTWARD AURA", mode = "Spike"}, {name = "🪜 PHARAOH STEPS", mode = "Steps"},
+        {name = "🗡️ GREATSWORD BLADE", mode = "Greatsword"}, {name = "✝️ THE CRUCIFIX CROSS", mode = "Cross"},
+        {name = "🔺 PYRAMID SPIRE", mode = "Pyramid"}, {name = "🌐 SPHERE DOME SHIELD", mode = "SphereDome"},
+        {name = "⭕ DOUBLE LAYER RING", mode = "DoubleRing"}, {name = "🛑 HEXAGONAL PLATE", mode = "HexPlate"}
+    },
+    [3] = {
+        {name = "⚡ FLEX BENDER (Q/E)", mode = "Bender"}, {name = "🎯 RETICLE TRACKER", mode = "Mouse"},
+        {name = "💨 VELOCITY TRAIL LINE", mode = "Trail"}, {name = "🪢 KINETIC WHIP PHYSICS", mode = "Whip"},
+        {name = "🚀 FORWARD LAUNCHER", mode = "Launcher"}, {name = "📷 CAMERA VIEW LOOK-AT", mode = "Camera"},
+        {name = "🪂 JUMP BLASTOUT (SPACE)", mode = "Blastout"}, {name = "💥 FLING FLOOR SPIN", mode = "Fling"},
+        {name = "🔒 TARGET STALKER ORBIT", mode = "Target"}, {name = "🛡️ PANIC SHIELD CLUSTER", mode = "Panic"},
+        {name = "⚡ INSTANT CORE SNAP", mode = "TeleportSnap"}, {name = "🏃 WALK SPEED TRACKER", mode = "SpeedSync"},
+        {name = "📊 OVERHEAD HEALTH BAR", mode = "HealthBar"}, {name = "🎈 GRAVITY FLOOR DROP", mode = "GravityDrop"},
+        {name = "🥾 STOMP SHOCKWAVE LOOP", mode = "Stomp"}, {name = "🔒 CHAT TRIGGER LOG", mode = "Dyn_Chat"},
+        {name = "🦴 RAGDOLL ANCHOR", mode = "Dyn_Rag"}, {name = "🌀 FREQUENCY SHIFTER", mode = "Dyn_Shift"},
+        {name = "❄️ MOTION FREEZE", mode = "Dyn_Freeze"}, {name = "🛫 FLIGHT PATHWAY", mode = "Dyn_Flight"}
+    },
+    [4] = {
+        {name = "⚡ FORCE NET-BYPASS", mode = "Util_Net"}, {name = "🩹 EMERGENCY REWELD", mode = "Util_Reweld"},
+        {name = "🗑️ LOCAL MESH STRIP", mode = "Util_Strip"}, {name = "🎨 LOCAL TEXTURE WIPE", mode = "Util_Wipe"},
+        {name = "📊 HANDLE COUNTER", mode = "Util_Count"}, {name = "🛑 COLLISION TOGGLE", mode = "Util_Collide"},
+        {name = "🎈 MASSLESS OVERRIDE", mode = "Util_Mass"}, {name = "💧 DROP INVENTORY", mode = "Util_Drop"},
+        {name = "🐛 SIMULATION DEBUG", mode = "Util_Debug"}, {name = "🏎️ SPEED MULTIPLIER", mode = "Util_Speed"},
+        {name = "📐 CUSTOM MESH SCALE", mode = "Util_Scale"}, {name = "👻 GHOST TRANSPARENCY", mode = "Util_Trans"},
+        {name = "🔒 LOCK SELECTION", mode = "Util_Lock"}, {name = "🔄 HOT RE-EQUIPPER", mode = "Util_Req"},
+        {name = "🧱 FORCE BLOCKY LOOK", mode = "Util_Block"}, {name = "🌪️ ANTI-FLING ANCHOR", mode = "Util_Anti"},
+        {name = "➕ HANDLE SIZE UP", mode = "Util_Up"}, {name = "➖ HANDLE SIZE DOWN", mode = "Util_Down"},
+        {name = "🔄 INVERT C_FRAME MATH", mode = "Util_Invert"}, {name = "❄️ FREEZE RENDERING", mode = "Util_Rend"}
+    },
+    [5] = {
+        {name = "⌨️ MINIMIZE KEYBIND", mode = "Set_Bind"}, {name = "🌑 SLATE DARK THEME", mode = "Set_Dark"},
+        {name = "🔷 ELECTRIC BLUE", mode = "Set_Blue"}, {name = "🔴 CRIMSON RED", mode = "Set_Red"},
+        {name = "🌈 CHROMA RGB LOOP", mode = "Set_RGB"}, {name = "📱 MOBILE OVERLAY", mode = "Set_Mobile"},
+        {name = "📉 LERP INTERPOLATION", mode = "Set_Lerp"}, {name = "🔄 GLOBAL RESET", mode = "Set_Reset"},
+        {name = "❌ UNLOAD HUB ENGINE", mode = "Set_Unload"}, {name = "🔋 FRAME LIMITER", mode = "Set_Limit"},
+        {name = "🟢 TOXIC GREEN ACCENT", mode = "Set_Green"}, {name = "🔮 ROYAL PURPLE ACCENT", mode = "Set_Purple"},
+        {name = "👑 LUXURY GOLD ACCENT", mode = "Set_Gold"}, {name = "☀️ DESIGN LIGHT MODE", mode = "Set_Light"},
+        {name = "📊 RENDER ENGINE FPS", mode = "Set_FPS"}, {name = "🪟 TOGGLE PANEL DRAG", mode = "Set_Drag"},
+        {name = "📐 INTERFACE SCALE UP", mode = "Set_Scale"}, {name = "🔄 CLEAR CONFIG FILE", mode = "Set_Clear"},
+        {name = "🏷️ SIGNATURE STAMP", mode = "Set_Stamp"}, {name = "🔒 LOCAL RENDER HATS", mode = "Set_Hide"}
+    },
+    [6] = {
+        {name = "🔄 SPINNING CUBE SPIN", mode = "Cube_Rotate"}, {name = "🎈 PULSING CUBE BOUND", mode = "Cube_Expand"},
+        {name = "📐 SHEAR-MAPPED GRID", mode = "Cube_Shear"}, {name = "🌊 CUBE WAVE MATRIX", mode = "Cube_Wave"},
+        {name = "🪐 DOUBLE CUBE ORBIT", mode = "Cube_Orbit"}, {name = "🗺️ NET FOLDING BOX", mode = "Cube_Folding"},
+        {name = "❌ GLITCH CUBE JITTER", mode = "Cube_Jitter"}, {name = "🌪️ CUBE VORTEX SWIRL", mode = "Cube_Vortex"},
+        {name = "🧱 ELASTIC CUBE SQUASH", mode = "Cube_Bounce"}, {name = "📉 GRID BLOCK CASCADE", mode = "Cube_Cascade"},
+        {name = "⚛️ CONCENTRIC ATOM BOX", mode = "Cube_Atom"}, {name = "🌀 TWISTED HELIX GRID", mode = "Cube_Helix"},
+        {name = "💎 NESTED FRACTAL BOX", mode = "Cube_Fractal"}, {name = "🪟 ROTATING RECT PORTAL", mode = "Cube_Portal"},
+        {name = "🪢 TRAILING SNAKE CUBE", mode = "Cube_Snake"}, {name = "🛡️ FRONT SHIELD WALL", mode = "Cube_Shield"},
+        {name = "📊 ALIGNED MATRIX 99", mode = "Cube_Matrix99"}, {name = "🌈 CHROMA SYNC BLOCKS", mode = "Cube_Chroma"},
+        {name = "⚡ FAULT DISPLACEMENT", mode = "Cube_Displace"}, {name = "🔒 AXIS CENTER LOCK", mode = "Cube_CenterLock"}
+    }
+}
+
+local pages, tabButtons, uiButtonsMap = {}, {}, {}
+
+-- Reactive Theme Interpolator Engine
+local function applyTheme()
+    local dMain, lMain = Color3.fromRGB(10, 10, 12), Color3.fromRGB(242, 243, 245)
+    local dTop, lTop = Color3.fromRGB(16, 16, 20), Color3.fromRGB(220, 222, 226)
+    local dSide, lSide = Color3.fromRGB(14, 14, 18), Color3.fromRGB(230, 232, 236)
+    local dBtn, lBtn = Color3.fromRGB(16, 16, 20), Color3.fromRGB(255, 255, 255)
+    
+    mainFrame.BackgroundColor3 = isDarkMode and dMain or lMain
+    topBar.BackgroundColor3 = isDarkMode and dTop or lTop
+    topFix.BackgroundColor3 = isDarkMode and dTop or lTop
+    sidebar.BackgroundColor3 = isDarkMode and dSide or lSide
+    sideFix.BackgroundColor3 = isDarkMode and dSide or lSide
+    titleLabel.TextColor3 = isDarkMode and Color3.fromRGB(180, 185, 200) or Color3.fromRGB(60, 65, 75)
+    
+    for _, v in pairs(mainFrame:GetDescendants()) do
+        if v:IsA("TextButton") and v ~= closeBtn and v ~= minBtn and v.Parent ~= sidebar then
+            v.BackgroundColor3 = isDarkMode and dBtn or lBtn
+            v.TextColor3 = (currentMode == uiButtonsMap[v] and currentMode ~= "None") and Color3.fromRGB(255,255,255) or (isDarkMode and Color3.fromRGB(140, 140, 145) or Color3.fromRGB(80, 85, 95))
+        elseif v:IsA("TextLabel") and v ~= titleLabel then
+            if v.Name == "HeaderLabel" then
+                v.TextColor3 = isDarkMode and Color3.fromRGB(200, 205, 220) or Color3.fromRGB(50, 55, 65)
+            elseif v.Name == "CardDesc" then
+                v.TextColor3 = isDarkMode and Color3.fromRGB(190, 190, 195) or Color3.fromRGB(70, 75, 80)
+            elseif v.Name == "CardHead" then
+                v.TextColor3 = isDarkMode and Color3.fromRGB(110, 115, 125) or Color3.fromRGB(140, 145, 155)
+            end
+        elseif v:IsA("Frame") and v.Name == "InfoCard" then
+            v.BackgroundColor3 = isDarkMode and Color3.fromRGB(14, 14, 18) or Color3.fromRGB(226, 228, 232)
+        end
+    end
+end
+
+local function switchTab(tabIndex)
+    currentTabWindow = tabIndex
+    for i = 1, 8 do
+        pages[i].Visible = (i == tabIndex)
+        if i == tabIndex then
+            TweenService:Create(tabButtons[i], TweenInfo.new(0.15), {BackgroundColor3 = accentColor}):Play()
+            tabButtons[i]:FindFirstChildOfClass("TextLabel").TextColor3 = Color3.fromRGB(255, 255, 255)
+        else
+            local inactiveBg = isDarkMode and Color3.fromRGB(18, 18, 22) or Color3.fromRGB(212, 214, 218)
+            local inactiveText = isDarkMode and Color3.fromRGB(110, 110, 115) or Color3.fromRGB(115, 120, 125)
+            TweenService:Create(tabButtons[i], TweenInfo.new(0.15), {BackgroundColor3 = inactiveBg}):Play()
+            tabButtons[i]:FindFirstChildOfClass("TextLabel").TextColor3 = inactiveText
+        end
+    end
+end
+
+for i = 1, 8 do
+    local page = Instance.new("ScrollingFrame")
+    page.Size = UDim2.new(1, 0, 1, -25)
+    page.Position = UDim2.new(0, 0, 0, 25)
+    page.BackgroundTransparency, page.BorderSizePixel, page.ScrollBarThickness = 1, 0, 0
+    page.CanvasSize = UDim2.new(0, 0, 0, 780)
+    page.Visible = (i == 1)
+    page.Parent = contentContainer
+    pages[i] = page
+    
+    local uiList = Instance.new("UIListLayout") uiList.Padding = UDim.new(0, 5) uiList.HorizontalAlignment = Enum.HorizontalAlignment.Center uiList.Parent = page
+    
+    local headerText = Instance.new("TextLabel")
+    headerText.Name = "HeaderLabel"
+    headerText.Size = UDim2.new(1, -15, 0, 25)
+    headerText.Position = UDim2.new(0, 15, 0, 0)
+    headerText.BackgroundTransparency = 1
+    headerText.Text = string.upper(tabNames[i])
+    headerText.Font = Enum.Font.GothamBlack
+    headerText.TextSize = 9
+    headerText.TextColor3 = Color3.fromRGB(200, 205, 220)
+    headerText.TextXAlignment = Enum.TextXAlignment.Left
+    headerText.Parent = contentContainer
+    
+    page:GetPropertyChangedSignal("Visible"):Connect(function() headerText.Visible = page.Visible end)
+
+    local tabBtn = Instance.new("TextButton")
+    tabBtn.Size = UDim2.new(0, 96, 0, 18) 
+    tabBtn.Position = UDim2.new(0, 7, 0, 6 + ((i - 1) * 24)) 
+    tabBtn.Text = ""
+    tabBtn.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
+    tabBtn.BorderSizePixel = 0
+    tabBtn.Parent = sidebar
+    
+    local btnCorner = Instance.new("UICorner") btnCorner.CornerRadius = UDim.new(0, 4) btnCorner.Parent = tabBtn
+    
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(1, 0, 1, 0)
+    label.Text = tabNames[i]
+    label.Font = Enum.Font.GothamBold
+    label.TextSize = 8
+    label.BackgroundTransparency = 1
+    label.Parent = tabBtn
+    
+    tabButtons[i] = tabBtn
+    tabBtn.MouseButton1Click:Connect(function() switchTab(i) end)
+    
+    -- Compile Active Command Modules
+    if masterLibrary[i] then
+        for _, itemData in ipairs(masterLibrary[i]) do
+            local btn = Instance.new("TextButton")
+            btn.Size = UDim2.new(0, 245, 0, 28)
+            btn.Text = itemData.name
+            btn.Font = Enum.Font.GothamBold
+            btn.TextSize = 8
+            btn.TextColor3 = Color3.fromRGB(140, 140, 145)
+            btn.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
+            btn.BorderSizePixel = 0
+            btn.Parent = page
+
+            local subCorner = Instance.new("UICorner") subCorner.CornerRadius = UDim.new(0, 4) subCorner.Parent = btn
+            uiButtonsMap[itemData.mode] = btn
+
+            btn.MouseButton1Click:Connect(function()
+                if itemData.mode:sub(1,4) == "Util" or itemData.mode:sub(1,3) == "Set" then
+                    if itemData.mode == "Set_Unload" then sgui:Destroy() end
+                    if itemData.mode == "Set_Dark" then accentColor = Color3.fromRGB(25,25,30) switchTab(i) end
+                    if itemData.mode == "Set_Blue" then accentColor = Color3.fromRGB(30,80,180) switchTab(i) end
+                    if itemData.mode == "Set_Red" then accentColor = Color3.fromRGB(160,40,40) switchTab(i) end
+                    if itemData.mode == "Set_Green" then accentColor = Color3.fromRGB(40,140,70) switchTab(i) end
+                    if itemData.mode == "Set_Purple" then accentColor = Color3.fromRGB(90,40,150) switchTab(i) end
+                    if itemData.mode == "Set_Gold" then accentColor = Color3.fromRGB(170,130,30) switchTab(i) end
+                    if itemData.mode == "Util_Speed" then globalSpeed = (globalSpeed == 1) and 2.5 or 1 end
+                else
+                    if currentMode == itemData.mode then currentMode = "None" else currentMode = itemData.mode end
+                    for mode, button in pairs(uiButtonsMap) do
+                        if currentMode == mode then
+                            button.BackgroundColor3 = Color3.fromRGB(35, 40, 50)
+                            button.TextColor3 = Color3.fromRGB(255, 255, 255)
+                        else
+                            button.BackgroundColor3 = isDarkMode and Color3.fromRGB(16, 16, 20) or Color3.fromRGB(255, 255, 255)
+                            button.TextColor3 = isDarkMode and Color3.fromRGB(140, 140, 145) or Color3.fromRGB(80, 85, 95)
+                        end
+                    end
+                end
+            end)
+        end
+    elseif i == 7 then
+        local lightThemeBtn = Instance.new("TextButton")
+        lightThemeBtn.Size = UDim2.new(0, 245, 0, 28)
+        lightThemeBtn.Text = "☀️ SWITCH TO LIGHT MODE"
+        lightThemeBtn.Font = Enum.Font.GothamBold
+        lightThemeBtn.TextSize = 8
+        lightThemeBtn.TextColor3 = Color3.fromRGB(140, 140, 145)
+        lightThemeBtn.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
+        lightThemeBtn.BorderSizePixel = 0
+        lightThemeBtn.Parent = page
+        local lC = Instance.new("UICorner") lC.CornerRadius = UDim.new(0, 4) lC.Parent = lightThemeBtn
+        
+        local darkThemeBtn = Instance.new("TextButton")
+        darkThemeBtn.Size = UDim2.new(0, 245, 0, 28)
+        darkThemeBtn.Text = "🌑 SWITCH TO DARK MODE"
+        darkThemeBtn.Font = Enum.Font.GothamBold
+        darkThemeBtn.TextSize = 8
+        darkThemeBtn.TextColor3 = Color3.fromRGB(140, 140, 145)
+        darkThemeBtn.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
+        darkThemeBtn.BorderSizePixel = 0
+        darkThemeBtn.Parent = page
+        local dC = Instance.new("UICorner") dC.CornerRadius = UDim.new(0, 4) dC.Parent = darkThemeBtn
+        
+        lightThemeBtn.MouseButton1Click:Connect(function()
+            isDarkMode = false
+            applyTheme()
+            switchTab(7)
+        end)
+        
+        darkThemeBtn.MouseButton1Click:Connect(function()
+            isDarkMode = true
+            applyTheme()
+            switchTab(7)
+        end)
+    elseif i == 8 then
+        local function addInfoCard(titleCode, descriptionCode)
+            local cardFrame = Instance.new("Frame")
+            cardFrame.Name = "InfoCard"
+            cardFrame.Size = UDim2.new(0, 245, 0, 42)
+            cardFrame.BackgroundColor3 = Color3.fromRGB(14, 14, 18)
+            cardFrame.BorderSizePixel = 0
+            cardFrame.Parent = page
+            
+            local cCrn = Instance.new("UICorner") cCrn.CornerRadius = UDim.new(0, 4) cCrn.Parent = cardFrame
+            
+            local headLbl = Instance.new("TextLabel")
+            headLbl.Name = "CardHead"
+            headLbl.Size = UDim2.new(1, -16, 0, 18)
+            headLbl.Position = UDim2.new(0, 10, 0, 4)
+            headLbl.BackgroundTransparency = 1
+            headLbl.Text = titleCode
+            headLbl.Font = Enum.Font.GothamBold
+            headLbl.TextSize = 8
+            headLbl.TextColor3 = Color3.fromRGB(110, 115, 125)
+            headLbl.TextXAlignment = Enum.TextXAlignment.Left
+            headLbl.Parent = cardFrame
+            
+            local descLbl = Instance.new("TextLabel")
+            descLbl.Name = "CardDesc"
+            descLbl.Size = UDim2.new(1, -16, 0, 16)
+            descLbl.Position = UDim2.new(0, 10, 0, 20)
+            descLbl.BackgroundTransparency = 1
+            descLbl.Text = descriptionCode
+            descLbl.Font = Enum.Font.GothamMedium
+            descLbl.TextSize = 8
+            descLbl.TextColor3 = Color3.fromRGB(190, 190, 195)
+            descLbl.TextXAlignment = Enum.TextXAlignment.Left
+            descLbl.Parent = cardFrame
+        end
+
+        addInfoCard("DEVELOPER CREDENTIALS", "The script was made by erdkami")
+        addInfoCard("HARDWARE COMPATIBILITY", "Any standard character hat/accessory will work")
+        addInfoCard("NETWORK SECURITY ARCHITECTURE", "100% FilteringEnabled (FE) compatible runtime")
+    end
+end
+switchTab(1)
+
+----------------------------------------------------------------
+-- 4. DYNAMIC INITIALIZATION SPLASH ENGINE
+----------------------------------------------------------------
+local loadingFrame = Instance.new("Frame")
+loadingFrame.Size = UDim2.new(0, 380, 0, 230)
+loadingFrame.Position = UDim2.new(0.4, 0, 0.4, 0)
+loadingFrame.BackgroundColor3 = Color3.fromRGB(10, 10, 12)
+loadingFrame.BorderSizePixel = 0
+loadingFrame.Active, loadingFrame.Draggable = true, true
+loadingFrame.Parent = sgui
+
+local loadCorner = Instance.new("UICorner")
+loadCorner.CornerRadius = UDim.new(0, 6)
+loadCorner.Parent = loadingFrame
+
+local loadLabel = Instance.new("TextLabel")
+loadLabel.Size = UDim2.new(1, -30, 1, -30)
+loadLabel.Position = UDim2.new(0, 15, 0, 15)
+loadLabel.BackgroundTransparency = 1
+loadLabel.Text = "WELCOME " .. player.Name .. ",\n\nPLEASE WAIT UNTIL THE HUB LOADS"
+loadLabel.Font = Enum.Font.GothamBold
+loadLabel.TextSize = 11
+loadLabel.TextColor3 = Color3.fromRGB(180, 185, 200)
+loadLabel.TextWrapped = true
+loadLabel.Parent = loadingFrame
+
+-- Async Sequence Delay Array
+task.spawn(function()
+    task.wait(1.5) -- Runtime block delay
+    loadingFrame:Destroy()
+    mainFrame.Visible = true
+end)
